@@ -351,6 +351,7 @@
 		000000000000000111000000 /* Debug configuration for PBXNativeTarget "QuickVirtual" */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				AUTOMATION_APPLE_EVENTS = NO;
 				CODE_SIGN_ENTITLEMENTS = QuickVirtual/QuickVirtual.entitlements;
 				CODE_SIGN_STYLE = Automatic;
@@ -406,6 +407,7 @@
 		000000000000000112000000 /* Release configuration for PBXNativeTarget "QuickVirtual" */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				AUTOMATION_APPLE_EVENTS = NO;
 				CODE_SIGN_ENTITLEMENTS = QuickVirtual/QuickVirtual.entitlements;
 				CODE_SIGN_STYLE = Automatic;

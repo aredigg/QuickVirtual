@@ -123,7 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
     
-    // MARK: Menu (About + Quit only)
+    // MARK: Menu
     
     private func installMainMenu() {
         let appMenu = NSMenu()
@@ -131,6 +131,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             withTitle: "About QuickVirtual",
             action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
             keyEquivalent: "")
+        appMenu.addItem(.separator())
+        // Option swaps each item for its Force variant (VMWindowController).
+        for (title, action, forceAction) in [
+            ("Reboot", #selector(VMWindowController.reboot(_:)),
+             #selector(VMWindowController.forceReboot(_:))),
+            ("Shutdown", #selector(VMWindowController.shutDown(_:)),
+             #selector(VMWindowController.forceShutDown(_:))),
+        ] {
+            appMenu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            let force = appMenu.addItem(
+                withTitle: "Force \(title)", action: forceAction,
+                keyEquivalent: "")
+            force.keyEquivalentModifierMask = .option
+            force.isAlternate = true
+        }
         appMenu.addItem(.separator())
         appMenu.addItem(
             withTitle: "Quit QuickVirtual",

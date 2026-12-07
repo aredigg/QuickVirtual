@@ -20,6 +20,7 @@ struct DocumentView: View {
         !windowState.isFullScreen
         || !controller.isActive
         || controller.shutdownPhase != nil
+        || controller.powerStatus != nil
         || controller.notice != nil
     }
     
@@ -33,6 +34,9 @@ struct DocumentView: View {
                     if let phase = controller.shutdownPhase {
                         ProgressView().controlSize(.small)
                         Text(phase.message).font(.callout)
+                    } else if let power = controller.powerStatus {
+                        ProgressView().controlSize(.small)
+                        Text(power.statusMessage).font(.callout)
                     } else if let notice = controller.notice {
                         Text(notice).font(.callout).foregroundStyle(.secondary)
                     }
@@ -44,12 +48,23 @@ struct DocumentView: View {
                         }
                     }
                     primaryButton
+                        .disabled(controller.isRebooting)
                 }
                 .padding(8)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(.default, value: showsStatusBar)
+        .alert(
+            "Force \(controller.forcePrompt?.title ?? "")",
+            isPresented: Binding(
+                get: { controller.forcePrompt != nil },
+                set: { if !$0 { controller.cancelForce() } }),
+            presenting: controller.forcePrompt
+        ) { action in
+            Button("Cancel", role: .cancel) { controller.cancelForce() }
+            Button("Force") { controller.force(action) }
+        }
         .alert(
             "Virtual Machine Error",
             isPresented: Binding(

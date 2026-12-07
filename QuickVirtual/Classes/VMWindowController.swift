@@ -28,6 +28,27 @@ final class VMWindowController: NSWindowController, NSWindowDelegate {
     }
     
     
+    // MARK: Reboot / Shutdown (Machine menu)
+    
+    private var controller: VMController? {
+        (document as? VMDocument)?.controller
+    }
+    
+    @objc func reboot(_ sender: Any?) { controller?.request(.reboot) }
+    @objc func shutDown(_ sender: Any?) { controller?.request(.shutdown) }
+    @objc func forceReboot(_ sender: Any?) { controller?.force(.reboot) }
+    @objc func forceShutDown(_ sender: Any?) { controller?.force(.shutdown) }
+    
+    @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(reboot(_:)), #selector(shutDown(_:)),
+            #selector(forceReboot(_:)), #selector(forceShutDown(_:)):
+            controller?.canChangePower == true
+        default:
+            true
+        }
+    }
+    
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard let document = document as? VMDocument,
               document.controller.isActive

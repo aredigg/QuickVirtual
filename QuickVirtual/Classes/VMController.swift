@@ -26,16 +26,42 @@ final class VMController: NSObject {
         }
     }
     
+    enum PowerAction: Equatable {
+        case reboot, shutdown
+        
+        var title: String {
+            switch self {
+            case .reboot: "Reboot"
+            case .shutdown: "Shutdown"
+            }
+        }
+        
+        var statusMessage: String {
+            switch self {
+            case .reboot: "Rebooting now…"
+            case .shutdown: "Shutting down…"
+            }
+        }
+    }
+    
     /// §8a: stops faster than this with Secure Boot on are treated as SB
     /// failures.
     static let earlyStopWindow: Duration = .seconds(20)
     static let shutdownTimeout: Duration = .seconds(30)
+    /// Graceful Reboot/Shutdown: offer Force after this long.
+    static let powerRequestTimeout: Duration = .seconds(5)
     
     private(set) var state: State
     private(set) var vm: VZVirtualMachine?
     private(set) var notice: String?
     private(set) var shutdownPhase: ShutdownPhase?
+    /// Between stop and start of a Reboot; Run/Install are disabled.
+    private(set) var isRebooting = false
+    /// Reboot/Shutdown in progress, for the status bar.
+    private(set) var powerStatus: PowerAction?
     var alertMessage: String?
+    /// Set when the guest hasn't stopped within `powerRequestTimeout`.
+    var forcePrompt: PowerAction?
     
     @ObservationIgnored private weak let document: VMDocument?
     @ObservationIgnored private var isoURL: URL?
@@ -45,8 +71,16 @@ final class VMController: NSObject {
     @ObservationIgnored private var isClosed = false
     @ObservationIgnored private var stopWaiter: CheckedContinuation<Bool, Never>?
     @ObservationIgnored private var stopTimeoutTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingPower: PowerAction?
+    @ObservationIgnored private var powerTimeoutTask: Task<Void, Never>?
+    @ObservationIgnored private var isForcing = false
     
     var isActive: Bool { vm != nil }
+    
+    /// Reboot/Shutdown menu items are enabled.
+    var canChangePower: Bool {
+        isActive && shutdownPhase == nil && !isClosed && !isForcing
+    }
     
     init(document: VMDocument) {
         self.document = document
@@ -61,14 +95,14 @@ final class VMController: NSObject {
     // MARK: User actions
     
     func install(iso: URL) {
-        guard state == .needsInstall else { return }
+        guard state == .needsInstall, !isRebooting else { return }
         isoURL = iso
         didAutoRetry = false
         Task { await boot(.installing) }
     }
     
     func run() {
-        guard state == .installed else { return }
+        guard state == .installed, !isRebooting else { return }
         didAutoRetry = false
         Task { await boot(.running) }
     }
@@ -81,12 +115,76 @@ final class VMController: NSObject {
         }
     }
     
+    // MARK: Reboot / Shutdown
+    
+    /// Asks the guest to stop; reboots afterwards for `.reboot`. If the
+    /// guest hasn't stopped within `powerRequestTimeout`, sets `forcePrompt`.
+    func request(_ action: PowerAction) {
+        guard canChangePower, let vm else { return }
+        pendingPower = action
+        powerStatus = action
+        forcePrompt = nil
+        powerTimeoutTask?.cancel()
+        
+        do {
+            guard vm.canRequestStop else { throw CocoaError(.featureUnsupported) }
+            try vm.requestStop()
+        } catch {
+            forcePrompt = action
+            return
+        }
+        powerTimeoutTask = Task {
+            do { try await Task.sleep(for: Self.powerRequestTimeout) } catch { return }
+            guard self.vm === vm, pendingPower == action else { return }
+            forcePrompt = action
+        }
+    }
+    
+    /// Stops the VM immediately; boots it again for `.reboot`.
+    func force(_ action: PowerAction) {
+        guard canChangePower, let vm else { return }
+        clearPendingPower()
+        isForcing = true
+        powerStatus = action
+        Task {
+            defer { isForcing = false }
+            do {
+                try await vm.stop()
+            } catch {
+                powerStatus = nil
+                alertMessage = error.localizedDescription
+                return
+            }
+            guard self.vm === vm else { return }  // Already handled.
+            let phase = state
+            tearDown()
+            state = restingState
+            if action == .shutdown { powerStatus = nil }
+            // Separate task, so this one doesn't keep the old VM alive.
+            if action == .reboot { Task { await restart(phase) } }
+        }
+    }
+    
+    /// Dismisses the Force prompt; a pending Reboot still happens if the
+    /// guest stops later.
+    func cancelForce() {
+        forcePrompt = nil
+    }
+    
+    private func clearPendingPower() {
+        powerTimeoutTask?.cancel()
+        powerTimeoutTask = nil
+        pendingPower = nil
+        forcePrompt = nil
+    }
+    
     // MARK: Boot
     
-    private func boot(_ phase: State) async {
+    @discardableResult
+    private func boot(_ phase: State, reportsErrors: Bool = true) async -> Bool {
         guard !isClosed, let document, let layout = document.layout,
               let config = document.config
-                else { return }
+                else { return false }
         
         do {
             lock = try PackageLock(root: layout.root)
@@ -100,10 +198,34 @@ final class VMController: NSObject {
             state = phase
             bootStart = .now
             try await vm.start()
+            return true
         } catch {
             tearDown()
             state = restingState
-            alertMessage = error.localizedDescription
+            if reportsErrors { alertMessage = error.localizedDescription }
+            return false
+        }
+    }
+    
+    /// Boots again after Reboot. The stopped VM releases its disk and EFI
+    /// store asynchronously, so an immediate start can fail with an internal
+    /// error; retry quietly and only report the last failure.
+    private func restart(_ phase: State) async {
+        isRebooting = true
+        powerStatus = .reboot
+        defer {
+            isRebooting = false
+            powerStatus = nil
+        }
+        let delays: [Duration] = [
+            .milliseconds(500), .seconds(1), .seconds(2), .seconds(4),
+        ]
+        for (index, delay) in delays.enumerated() {
+            try? await Task.sleep(for: delay)
+            guard !isClosed else { return }
+            if await boot(phase, reportsErrors: index == delays.count - 1) {
+                return
+            }
         }
     }
     
@@ -121,6 +243,9 @@ final class VMController: NSObject {
     
     fileprivate func handleStop(error: (any Error)?) {
         // Closing/quitting: no SB retry, no "installed" marking.
+        let action = pendingPower
+        clearPendingPower()
+        powerStatus = nil
         if isClosed {
             tearDown()
             state = restingState
@@ -132,7 +257,7 @@ final class VMController: NSObject {
         let elapsed = bootStart.map { ContinuousClock.now - $0 }
         tearDown()
         
-        if let elapsed, elapsed < Self.earlyStopWindow,
+        if action == nil, let elapsed, elapsed < Self.earlyStopWindow,
            document?.config?.secureBoot == true, !didAutoRetry
         {
             do {
@@ -163,6 +288,11 @@ final class VMController: NSObject {
             }
         }
         state = restingState
+        if action == .reboot {
+            powerStatus = .reboot  // Kept through the restart.
+            let phase: State = state == .installed ? .running : .installing
+            Task { await restart(phase) }
+        }
     }
     
     private func show(notice text: String) {
@@ -179,6 +309,8 @@ final class VMController: NSObject {
     /// afterwards: no further boots or auto-retries.
     func shutdown() async {
         isClosed = true
+        clearPendingPower()
+        powerStatus = nil
         guard let vm else { return }
         defer { shutdownPhase = nil }
         
